@@ -1,4 +1,4 @@
-# star-classication-project
+# star-classification-project
 Project for FSU CIS4930 Data Mining
 
 # correlations
