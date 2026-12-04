@@ -1,0 +1,300 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.75in,columnsep=0.28in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{makecell}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\setlist{itemsep=1pt,topsep=3pt,parsep=0pt}
+\captionsetup{font=small,labelfont=bf}
+\graphicspath{{../pictures/}}
+\renewcommand{\topfraction}{0.9}\renewcommand{\dbltopfraction}{0.9}
+\renewcommand{\textfraction}{0.07}\renewcommand{\floatpagefraction}{0.8}\renewcommand{\dblfloatpagefraction}{0.8}
+\setcounter{topnumber}{3}\setcounter{dbltopnumber}{3}\setcounter{totalnumber}{5}
+\raggedbottom
+\newcommand{\pmstd}[2]{#1\,{\scriptsize$\pm$\,#2}}
+
+\title{\vspace{-1.6em}\textbf{Cross-Band Variable Star Classification with ASAS-SN Light Curves:\\Transfer Between the V and g Bands and Robustness to Noise and Adversarial Perturbations}}
+\author{Mohammad Jeneidi \quad Daniel Smith \quad Aiden Bello \quad Se\'an May\\[2pt]
+\small CIS 4930 Data Mining, Florida State University, Fall 2026\\
+\small Code: \url{https://github.com/abellofsu/star-classification-project}}
+\date{\vspace{-2.2em}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Sky surveys classify very large numbers of variable stars from their light curves, but a classifier is normally trained and used in one photometric band. The All-Sky Automated Survey for Supernovae (ASAS-SN) observed the sky first in the V band and later in the g band, so many stars have two independent light curves and two catalog labels. We use this to ask two questions: how much does a classifier trained in one band lose when it is applied to the other, and how well does it hold up when its input is perturbed by random noise or by an adversarial attack? We cross-matched the V and g catalogs (17,075 stars with light curves in both bands), drew a stratified sample of 5,124 stars, phase-folded every light curve into a 128-bin profile, and compared a multilayer perceptron (MLP), a one-dimensional convolutional neural network (CNN), and the same CNN trained with fast gradient sign method (FGSM) adversarial examples. On clean data, in our main run, the three models are within about one standard deviation of each other (test macro-F1 0.85 to 0.91 inside a band), and moving to the other band costs at most 0.10 macro-F1. The largest cross-band error points to a difference between the catalogs rather than the photometry: irregular (L) stars have a period in the g catalog but not in the V catalog, so in g they are folded like semi-regular stars. Adversarial training is what separates the models: under an FGSM attack of 0.05 mag the adversarially trained CNN keeps a macro-F1 of 0.70, against 0.48 for the plain CNN and 0.32 for the MLP.
+\end{abstract}
+
+%======================================================================
+\section{Introduction}
+A variable star is a star whose brightness changes over time. Its light curve, the record of brightness against time, carries the information needed to tell the physical type apart: pulsating stars such as RR Lyrae, Cepheids, $\delta$~Scuti stars and Miras rise and fall with a regular period, eclipsing binaries (EA, EB and EW types) show dips when one star passes in front of the other, spotted stars vary as they rotate, and many red giants vary semi-regularly (SR) or irregularly (L). Getting the type right matters well beyond bookkeeping. Cepheids and RR Lyrae stars are standard candles used to measure distances, eclipsing binaries give direct masses and radii, and contaminating variables must be removed before searching for transiting planets or other rare events.
+
+Modern surveys observe far more stars than people can inspect, so classification is done by machine learning. ASAS-SN monitors the whole visible sky \citep{shappee2014,kochanek2017}, surveys such as the Zwicky Transient Facility (ZTF) go deeper, and the Rubin Observatory's LSST will produce light curves for billions of objects \citep{ivezic2019}. Almost every published classifier is trained and applied in a single band, yet the band is not fixed in practice. ASAS-SN itself switched from V-band to g-band cameras in 2017 to 2018, new surveys use different filters from old ones, and the same star looks different through different filters (pulsation amplitudes and eclipse depths both depend on wavelength). If a model trained on labelled light curves in one band still works in another, existing labels can be reused after a filter change or for a new survey, instead of being rebuilt from scratch.
+
+This project studies that transfer directly. Because ASAS-SN observed the same stars first in V and later in g, and published a separate catalog with its own labels for each band \citep{jayasinghe2019,christy2023}, we can train on one band and test on the other with labels available in both bands. We ask two research questions:
+\begin{enumerate}[label=\textbf{RQ\arabic*.}]
+\item How much classification performance is lost when a model trained on V-band light curves is tested on g-band light curves of the same stars, and the reverse?
+\item How robust are the models when their input is perturbed, either by random Gaussian noise (messier data) or by an adversarial FGSM perturbation (the worst case for that model), and does adversarial training help?
+\end{enumerate}
+Our contributions are: (i) a cross-matched V/g data set of 5,124 stars with a cleaning and phase-folding pipeline that treats both bands identically; (ii) a controlled comparison of an MLP, a 1D CNN and an adversarially trained CNN on identical inputs, splits and metrics, repeated over five random seeds; (iii) a measurement of the cross-band loss in both directions, traced back to a specific disagreement between the two catalogs; and (iv) a robustness study under Gaussian noise and FGSM attacks for all four train/test band pairs.
+
+%======================================================================
+\section{Literature Survey}
+\paragraph{Feature-based classification.}
+Early automated classifiers described each light curve by hand-made features (period, amplitude, Fourier coefficients, colors) and trained a standard classifier on them. \citet{debosscher2007} built such a supervised pipeline for large surveys, and \citet{richards2011} showed that random forests on extracted features work well even for sparse and noisy time series. \citet{kim2016} trained a random forest on features of OGLE and EROS-2 light curves and released it as a package intended for light curves from other surveys. The ASAS-SN variable star catalogs follow the same approach. \citet{jayasinghe2018} classified new ASAS-SN discoveries with a random forest, and \citet{jayasinghe2019} reclassified about 412,000 known variables uniformly from V-band light curves combined with Gaia, 2MASS and WISE information. After the switch to g band, \citet{christy2022} had volunteers in the Citizen ASAS-SN project classify g-band light curves, and \citet{christy2023} used a random forest on g-band photometry to find about 116,000 new variable stars. Each of these catalogs was built within a single band; our labels come from them (2,754 of our 5,124 V labels come from \citet{jayasinghe2019} and all of our g labels from \citet{christy2023}).
+
+\paragraph{Deep learning on light curves.}
+Neural networks can learn their own representation of the light curve instead of relying on fixed features. \citet{naul2018} trained a recurrent autoencoder on irregularly sampled light curves, \citet{becker2020} built an end-to-end recurrent classifier that scales to large surveys, and \citet{aguirre2019} trained a convolutional network on light curves from three surveys with different filters and cadences (OGLE-III, CoRoT and VVV). \citet{szklenar2020} turned phase-folded light curves into images and classified them with a CNN. Closest to our setup, \citet{akhmetali2025} fed phase-folded ASAS-SN g-band light curves together with their known periods to a CNN (90\% accuracy and an F1 score of 0.86 over six classes), and \citet{szklenar2026} classified images of phase-folded ZTF g and r light curves with a network that also receives the period and found that using both filters beat using one. These two works motivate our input: a folded curve plus the period. Outside astronomy, \citet{wang2017} showed that a fully convolutional network with global average pooling \citep{lin2014} is a strong time-series baseline and that a plain MLP is a reasonable reference point, and \citet{ismailfawaz2019} reviewed deep time-series classifiers more broadly. Our CNN follows this convolution, pooling and global-average-pooling pattern.
+
+\paragraph{Transfer across surveys and bands.}
+A classifier trained on one survey often degrades on another because sampling, noise and filters differ. \citet{benavente2017} addressed this by modelling the shift between the feature distributions of two surveys, \citet{kim2016} built features meant to be survey-independent, and \citet{aguirre2019} trained one network on several surveys at once. \citet{szklenar2026} combine two bands inside one model. These works either remove the band difference or merge the bands; none of the studies we reviewed measures what happens when a model trained in one band of the same survey is applied, unchanged, to the other band of the same stars. That controlled comparison is what ASAS-SN's V and g catalogs make possible.
+
+\paragraph{Class imbalance.}
+Variable star catalogs are dominated by a few common types. SMOTE \citep{chawla2002} creates synthetic minority examples by interpolation, cost-sensitive learning reweights the loss instead \citep{he2009}, and \citet{hosenie2020} studied hierarchical classification and data augmentation for imbalanced variable star data. We use a class-weighted loss and report macro-F1, for reasons given in Section~\ref{sec:impl}.
+
+\paragraph{Adversarial and random-noise robustness.}
+\citet{szegedy2014} found that small, carefully chosen input changes can flip the prediction of a deep neural network. \citet{goodfellow2015} explained this by the near-linear behaviour of networks, introduced the fast gradient sign method (FGSM), and showed that training on FGSM examples (adversarial training) improves robustness. \citet{madry2018} framed adversarial training as a min-max problem and used the stronger multi-step PGD attack. Robustness to random noise is a different property: \citet{fawzi2016} showed that in high dimension a classifier can be much more robust to random noise than to adversarial perturbations of the same size, \citet{gilmer2019} argued that adversarial examples and errors under Gaussian noise are two sides of the same phenomenon and that training on either kind of perturbation improves both, and \citet{hendrycks2019} benchmarked robustness to common corruptions such as Gaussian noise. These results predict that the two kinds of robustness need not rank models the same way, which is what we observe.
+
+\paragraph{Gap.} The star classifiers above work in one band or merge bands, and adversarial robustness has rarely been measured for light-curve classifiers. We measure cross-band transfer in both directions on the same stars and test both kinds of robustness on the same models.
+
+%======================================================================
+\section{Methodology}
+\subsection{Data and labels}
+We used the public ASAS-SN V-band variable star catalog (compiled from ASAS-SN Catalogs I to IX) and the g-band Catalog X \citep{christy2023}, together with each star's light-curve file in both bands. Stars were matched between catalogs by ASAS-SN name or Gaia EDR3 source identifier, keeping only unique one-to-one matches. This gave 17,075 stars with light curves in both bands. To keep the project within our compute and time budget we drew a 30\% sample stratified by V-band class (\texttt{sample\_asassn.py}), giving 5,124 stars in 29 classes. The V light curves span 2012 to 2018 (median 244 good points per star, ignoring 90 empty files) and the g light curves span 2017 to 2021 (median 438 points). Brightness is measured in magnitudes, where a smaller number means a brighter star; V and g are two optical filters (V is green-yellow, g is blue-green); and times are Heliocentric Julian Dates (HJD), a running day count.
+
+The two catalogs disagree on the class of 998 stars (19.5\%). The most common disagreement, 426 stars, is L in V but SR in g. Since we cannot tell which label is correct, these stars were set aside (\texttt{data/competing\_classifications.csv}). The remaining 4,126 stars, where both catalogs agree, were split 70/15/15 into training, validation and test sets, stratified by class with a fixed seed (\texttt{data-split.py}; 2,892/617/617 stars). Classes with fewer than 7 stars cannot appear in validation and test and were kept in training only, which leaves 12 classes that can be scored: DCEP, DSCT, EA, EB, EW, HADS, L, M, ROT, RRAB, RRC and SR. Table~\ref{tab:data} shows how imbalanced they are.
+
+\begin{table*}[t]
+\centering\small
+\caption{Stars per scored class after cleaning (2,823 training, 611 validation, 595 test). EW, EB, EA: eclipsing binaries (contact, $\beta$~Lyrae and Algol types); SR, L: semi-regular and irregular red giants; M: Mira; RRAB, RRC: RR Lyrae pulsating in the fundamental and first-overtone mode; ROT: spotted rotating stars; HADS, DSCT: high-amplitude and ordinary $\delta$~Scuti stars; DCEP: classical Cepheids. EW alone is a third of the test set while DCEP and DSCT have 3 and 4 test stars, so we report macro-F1.}
+\label{tab:data}
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{lcccccccccccc}
+\toprule
+ & EW & SR & EA & RRAB & ROT & EB & RRC & M & HADS & L & DSCT & DCEP\\
+\midrule
+Train & 900 & 583 & 349 & 321 & 252 & 190 & 87 & 52 & 31 & 31 & 15 & 12\\
+Validation & 194 & 129 & 76 & 69 & 53 & 42 & 18 & 11 & 6 & 6 & 4 & 3\\
+Test & 193 & 119 & 75 & 69 & 52 & 40 & 18 & 11 & 6 & 5 & 4 & 3\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{From light curve to model input}
+\label{sec:fold}
+Light curves are unevenly sampled and cover several years, so the raw time series is a poor input. We phase-fold each curve on its catalog period $P$: an observation at time $t$ gets phase $\phi = \big((t-t_0)/P\big) \bmod 1$, which stacks every cycle on top of the others. The folded points are divided into $B=128$ equal phase bins, and each bin takes the median magnitude of its points minus the star's median magnitude, so that only the shape of the variation remains:
+\begin{equation}
+x_b = \operatorname*{median}_{i:\,\lfloor B\phi_i \rfloor = b} m_i \;-\; \operatorname*{median}_{i} m_i ,
+\end{equation}
+for $b = 0,\dots,B-1$. Empty bins are filled by circular interpolation (phase 1 wraps to phase 0), and periodic curves are rotated so that the brightest bin comes first. Irregular L stars have no catalog period in V, so their curve is binned over its full time span instead. Each star and band also gets two extra inputs, $\log_{10} P$ and a has-period flag, standardized with training-set statistics. Every model therefore sees $128+2=130$ numbers per star and band. Figure~\ref{fig:lc} shows four examples in both bands.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.70\textwidth]{report_lightcurves.png}
+\caption{One training star from each of four classes (EW contact binary, HADS pulsator, L irregular, M Mira). Left: raw V (green) and g (blue) observations; the V data end in 2018 and the g data start in 2017. Right: the folded, binned, median-subtracted curves the models receive. Folding turns years of scattered points into one clean cycle; the irregular L star has no period and is binned over time.}
+\label{fig:lc}
+\end{figure*}
+
+\subsection{Models}
+All three models receive the same 130 inputs and output scores for the 12 classes; a softmax turns the scores into probabilities.
+\begin{itemize}
+\item \textbf{MLP.} A feed-forward network with hidden layers of 128, 64 and 32 ReLU units and dropout \citep{srivastava2014} of 0.2 after the first two (27,500 parameters). This was the architecture in our proposal.
+\item \textbf{CNN.} Two 1D convolution layers (32 and then 64 filters, kernel width 9, ReLU) with max pooling of size 2 between them, global average pooling, a dense layer of 64 units that also receives the two period inputs, dropout 0.2 and the output layer (23,884 parameters). The convolutions slide along the folded curve and respond to local shapes such as eclipses, sharp rises and flat parts. We use circular padding because a folded curve wraps around. The two models have a similar number of parameters, so differences are not due to size.
+\item \textbf{CNN+FGSM.} The same CNN trained with adversarial examples \citep{goodfellow2015}. For each batch we build $x_{\text{adv}} = x + \epsilon\,\operatorname{sign}\big(\nabla_x L(\theta, x, y)\big)$, which moves every bin by $\epsilon$ magnitudes in the direction that increases the loss, and minimize
+\begin{equation}
+\tilde L(\theta) = \tfrac{1}{2}L(\theta, x, y) + \tfrac{1}{2}L(\theta, x_{\text{adv}}, y),
+\end{equation}
+with $\epsilon = 0.05$ mag.
+\end{itemize}
+
+\subsection{Training and model selection}
+Models are trained with Adam \citep{kingma2015} (learning rate $10^{-3}$, weight decay $10^{-4}$) in batches of 128. Because of the class imbalance we use a class-weighted cross-entropy, where class $c$ with $n_c$ of the $N$ training stars gets weight $w_c = N/(K n_c)$ for $K$ classes. Training runs for up to 500 epochs and keeps the epoch with the best validation macro-F1, stopping after 40 epochs without improvement. Model selection uses the validation set \emph{of the training band only}: a model trained on V never sees a g light curve until the final test. Every model and band is trained with five random seeds (0 to 4), giving $3 \times 2 \times 5 = 30$ trained models, and we report the mean and standard deviation over seeds.
+
+\subsection{Evaluation}
+Each trained model is tested on the test stars in both bands, giving four train/test pairs: V$\to$V, V$\to$G, G$\to$G and G$\to$V. Because some classes have only a handful of test stars, accuracy is dominated by EW and SR, so our main metric is macro-F1, the unweighted mean of the per-class F1 scores,
+\begin{equation}
+\text{macro-F1} = \frac{1}{K}\sum_{c=1}^{K} \frac{2\,\text{P}_c\,\text{R}_c}{\text{P}_c+\text{R}_c},
+\end{equation}
+where $\text{P}_c$ and $\text{R}_c$ are the precision and recall of class $c$. We also report accuracy and per-class recall. For robustness we perturb the test curves in two ways. \textbf{Gaussian noise}: independent noise with standard deviation $\sigma \in \{0.01, 0.03, 0.10, 0.20\}$ mag is added to every bin, with a fixed random generator per seed. For scale, the median catalog amplitude is 0.42 mag in V and 0.52 mag in g, so $\sigma=0.20$ is about half of a typical star's variation. \textbf{FGSM attack}: each model is attacked with the gradient of its own unweighted cross-entropy loss (a white-box attack) at $\epsilon \in \{0.01, 0.03, 0.05, 0.10\}$ mag.
+
+As exploratory analysis before modelling, we also computed the correlations between 11 catalog features (mean magnitude, amplitude, log period and Lafler-Kinman string-length (LKSL) periodicity statistic in each band, plus the BP$-$RP, J$-$K and W1$-$W2 colors) and ran a principal component analysis (PCA) \citep{jolliffe2016,tan2019} on them (\texttt{pca.py}).
+
+%======================================================================
+\section{Implementation}
+\label{sec:impl}
+All code is in Python and uses PyTorch \citep{paszke2019}, scikit-learn \citep{pedregosa2011}, pandas, NumPy and Matplotlib. Table~\ref{tab:code} lists the scripts. A single command, \texttt{python run\_all.py}, runs them in order and stops at the first error; every script prints its progress (for example ``Training completed 7/30 \ldots\ ETA 12.3 min''). The main experiment took 5 min 52 s on an NVIDIA RTX A4500 GPU of the FSU Research Computing Center; a complete run of the whole pipeline on an RTX 4500 Ada took 6.2 minutes (4 min 32 s of it in \texttt{cnn.py}), and we estimate roughly two hours on a laptop CPU from a partial run. The README gives full instructions, library versions and the expected outputs.
+
+\begin{table}[t]
+\centering\small
+\caption{Code files, in the order \texttt{run\_all.py} runs them.}
+\label{tab:code}
+\footnotesize\begin{tabular}{@{}lp{0.60\linewidth}@{}}
+\toprule
+File & Role\\
+\midrule
+\texttt{sample\_asassn.py} & Cross-match the V and g catalogs, copy a 30\% stratified sample into \texttt{data/} (only needed with the raw downloads; the sample is included).\\
+\texttt{data-split.py} & Set aside the 998 disputed stars; stratified 70/15/15 split.\\
+\texttt{pca.py} & Catalog-feature correlations and PCA (exploratory).\\
+\texttt{mlp.py} & First MLP baselines on unfolded curves and on three catalog features.\\
+\texttt{cnn.py} & Main experiment: folding, MLP vs CNN vs CNN+FGSM, 5 seeds, both bands, clean, noise and FGSM tests; all tables and figures.\\
+\texttt{report\_figures.py} & Figure~\ref{fig:lc}.\\
+\texttt{run\_all.py} & One trigger for the whole pipeline.\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Problems encountered and assumptions made.}
+\begin{itemize}
+\item \textbf{Data access.} Our proposal planned to use Citizen ASAS-SN volunteer labels and possibly AAVSO and Gaia light curves. We could not get the volunteer labels or AAVSO data in bulk without contacting the data owners (AAVSO returned one observation request at a time), so we changed the second data set to the g-band light curves of the same ASAS-SN stars. This kept the question (does a model generalize from one data set to another?) while making the comparison cleaner, because the stars and the survey are the same and only the band and observing epoch change.
+\item \textbf{Matching the catalogs.} The V catalog's \texttt{id} column is a UUID while the g catalog uses the ASAS-SN name, and file names spell names differently (\texttt{ASASSN-VJ\ldots} versus \texttt{ASASSN-V J\ldots}). We matched on name or Gaia EDR3 ID and kept only unique matches, so no star can be paired with the wrong light curve.
+\item \textbf{Empty and bad light curves.} 90 V-band files contain only a header. Other files contain upper limits written as \texttt{>17.4} and points with error 99.99. We removed these points and required at least 20 good points \emph{in both bands}, so that every model and every band pair is scored on exactly the same stars. This dropped 22 test, 6 validation and 56 training stars, each listed with its reason in \texttt{results/cnn\_dropped\_stars.csv} (which also lists the 13 training stars of classes too rare to score), leaving 595 test stars.
+\item \textbf{Disputed labels.} We assumed that when the two catalogs disagree we cannot know the truth, so these 998 stars are neither trained on nor tested. This makes the test labels consistent between the two catalogs, but removes many of the hardest L/SR cases (Section~\ref{sec:class}).
+\item \textbf{Raw time series did not work.} Our first MLP (\texttt{mlp.py}) resampled the time-ordered light curve to 128 points without folding. Because one cycle of a short-period star lasts hours and the data cover years, this mixes many cycles together, and the model reached only about 45\% accuracy (Table~\ref{tab:baseline}). This is why every final model uses folded curves.
+\item \textbf{Irregular stars have no period.} We assumed L stars should still be classified, so they are binned over time and marked with the has-period flag set to 0.
+\item \textbf{SMOTE replaced by class weights.} The proposal listed SMOTE. Interpolating between two folded curves of the same class but with different periods and phase alignments can produce shapes no real star has, so we reweighted the loss instead, which balances the classes without inventing data, and used macro-F1 so rare classes count fully.
+\item \textbf{PCA kept exploratory.} The proposal used PCA to reduce the catalog features before the MLP. Our final models use folded light curves rather than catalog features, and a neural network learns its own weighting of the inputs, so PCA served only to explore the catalog features.
+\item \textbf{One split with five seeds instead of k-fold.} Early stopping needs a separate validation set, and with 3 to 6 test stars in the rarest classes, k-fold splits would leave some folds without a class. We kept one stratified split and repeated training with five seeds; this measures training variance but not split variance (a limitation).
+\item \textbf{Training length.} With the initial 200-epoch limit the CNN was still improving, so we raised the limit to 500 epochs with early stopping. The selected epochs ranged from 71 to 412 (\texttt{results/cnn\_training.csv}).
+\item \textbf{Reproducibility.} Seeds are fixed for the split, the weight initialization and the noise. As a check we re-ran the final code from one command on a second GPU (RTX 4500 Ada; tables in \texttt{results\_second\_run/}). Mean macro-F1 moved by at most 0.027 on clean data, 0.036 under FGSM and 0.038 under noise. The FGSM ordering and CNN+FGSM beating the plain CNN at $\sigma \ge 0.10$ were the same in all four band pairs. The clean ranking was not: there the MLP was ahead on V$\to$V and G$\to$V (Section~\ref{sec:clean}). Differences are expected because GPU kernels are not fully deterministic.
+\end{itemize}
+
+%======================================================================
+\begin{table}[t]
+\centering\footnotesize
+\caption{First baselines from \texttt{mlp.py} (one run, same 595 test stars): MLP on the unfolded curve and on 3 catalog features.}
+\label{tab:baseline}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llcccc}
+\toprule
+Input & Metric & V$\to$V & V$\to$G & G$\to$G & G$\to$V\\
+\midrule
+Unfolded & Acc. & 0.452 & 0.467 & 0.450 & 0.439\\
+curve & Macro-F1 & 0.173 & 0.186 & 0.156 & 0.146\\
+\midrule
+Catalog & Acc. & 0.576 & 0.588 & 0.526 & 0.529\\
+features & Macro-F1 & 0.213 & 0.193 & 0.183 & 0.156\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table*}[t]
+\centering\small
+\caption{Clean test results, mean\,$\pm$\,std over 5 seeds (595 stars, 12 classes). Arrows read ``trained on $\to$ tested on''.}
+\label{tab:main}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{llcccc}
+\toprule
+Metric & Model & V$\to$V & V$\to$G & G$\to$G & G$\to$V\\
+\midrule
+\multirow{3}{*}{Macro-F1} & MLP & \pmstd{0.908}{0.016} & \pmstd{0.834}{0.030} & \pmstd{0.860}{0.006} & \pmstd{0.863}{0.032}\\
+ & CNN & \pmstd{0.906}{0.028} & \pmstd{0.824}{0.011} & \pmstd{0.848}{0.017} & \pmstd{0.809}{0.024}\\
+ & CNN+FGSM & \pmstd{0.893}{0.014} & \pmstd{0.853}{0.017} & \pmstd{0.857}{0.030} & \pmstd{0.814}{0.023}\\
+\midrule
+\multirow{3}{*}{Accuracy} & MLP & \pmstd{0.929}{0.003} & \pmstd{0.914}{0.004} & \pmstd{0.916}{0.007} & \pmstd{0.906}{0.014}\\
+ & CNN & \pmstd{0.941}{0.016} & \pmstd{0.928}{0.011} & \pmstd{0.910}{0.014} & \pmstd{0.877}{0.018}\\
+ & CNN+FGSM & \pmstd{0.906}{0.008} & \pmstd{0.901}{0.011} & \pmstd{0.885}{0.019} & \pmstd{0.871}{0.019}\\
+\bottomrule
+\end{tabular}
+\end{table*}
+\begin{table*}[t]
+\centering\small
+\caption{Recall per class for models trained on V and tested on g (all 5 seeds pooled). Test stars per class in parentheses.}
+\label{tab:recall}
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{lcccccccccccc}
+\toprule
+ & \makecell{EW\\(193)} & \makecell{SR\\(119)} & \makecell{EA\\(75)} & \makecell{RRAB\\(69)} & \makecell{ROT\\(52)} & \makecell{EB\\(40)} & \makecell{RRC\\(18)} & \makecell{M\\(11)} & \makecell{HADS\\(6)} & \makecell{L\\(5)} & \makecell{DSCT\\(4)} & \makecell{DCEP\\(3)}\\
+\midrule
+MLP & 0.95 & 0.93 & 0.86 & 0.95 & 0.93 & 0.76 & 1.00 & 0.96 & 0.93 & 0.20 & 0.80 & 0.93\\
+CNN & 0.93 & 0.95 & 0.96 & 0.97 & 0.96 & 0.77 & 0.99 & 1.00 & 1.00 & 0.20 & 0.50 & 0.73\\
+CNN+FGSM & 0.95 & 0.95 & 0.80 & 0.94 & 0.95 & 0.60 & 1.00 & 1.00 & 1.00 & 0.20 & 1.00 & 1.00\\
+\bottomrule
+\end{tabular}
+\end{table*}
+\section{Experimental Results}
+\subsection{Exploratory analysis and first baselines}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.97\textwidth]{cnn_fgsm_robustness.png}\\[-2pt]
+{\small (a) White-box FGSM attack of size $\epsilon$ (mag per bin); $\epsilon=0$ is the clean score.}\\[4pt]
+\includegraphics[width=0.97\textwidth]{cnn_noise_robustness.png}\\[-2pt]
+{\small (b) Independent Gaussian noise of standard deviation $\sigma$ (mag) added to every bin.}
+\caption{Test macro-F1 under perturbation, mean\,$\pm$\,std over 5 seeds, for each train$\to$test band pair: (a, top) FGSM attack of size $\epsilon$, (b, bottom) Gaussian noise of standard deviation $\sigma$, both in magnitudes per bin. Blue: MLP, orange: CNN, green: CNN+FGSM.}
+\label{fig:robust}
+\end{figure*}
+
+\begin{table*}[t]
+\centering\small
+\caption{Macro-F1 under perturbation, mean\,$\pm$\,std over 5 seeds.}
+\label{tab:robust}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{llcccc}
+\toprule
+Perturbation & Model & V$\to$V & V$\to$G & G$\to$G & G$\to$V\\
+\midrule
+\multirow{3}{*}{FGSM, $\epsilon=0.05$} & MLP & \pmstd{0.320}{0.034} & \pmstd{0.251}{0.018} & \pmstd{0.215}{0.016} & \pmstd{0.172}{0.027}\\
+ & CNN & \pmstd{0.477}{0.018} & \pmstd{0.412}{0.018} & \pmstd{0.384}{0.010} & \pmstd{0.332}{0.015}\\
+ & CNN+FGSM & \pmstd{\textbf{0.704}}{0.031} & \pmstd{\textbf{0.663}}{0.042} & \pmstd{\textbf{0.706}}{0.020} & \pmstd{\textbf{0.640}}{0.007}\\
+\midrule
+\multirow{3}{*}{Noise, $\sigma=0.10$} & MLP & \pmstd{\textbf{0.839}}{0.042} & \pmstd{\textbf{0.763}}{0.033} & \pmstd{0.759}{0.029} & \pmstd{0.765}{0.049}\\
+ & CNN & \pmstd{0.750}{0.027} & \pmstd{0.670}{0.035} & \pmstd{0.810}{0.046} & \pmstd{0.719}{0.048}\\
+ & CNN+FGSM & \pmstd{0.804}{0.028} & \pmstd{0.731}{0.047} & \pmstd{\textbf{0.825}}{0.024} & \pmstd{\textbf{0.787}}{0.040}\\
+\midrule
+\multirow{3}{*}{Noise, $\sigma=0.20$} & MLP & \pmstd{\textbf{0.678}}{0.042} & \pmstd{\textbf{0.646}}{0.035} & \pmstd{0.582}{0.045} & \pmstd{0.584}{0.015}\\
+ & CNN & \pmstd{0.485}{0.067} & \pmstd{0.416}{0.055} & \pmstd{0.632}{0.047} & \pmstd{0.589}{0.054}\\
+ & CNN+FGSM & \pmstd{0.595}{0.047} & \pmstd{0.526}{0.059} & \pmstd{\textbf{0.673}}{0.028} & \pmstd{\textbf{0.646}}{0.034}\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+The catalog features already show how similar the two bands are: mean magnitudes in V and g correlate at 0.98 and amplitudes at 0.93. In the PCA, eight of the eleven components explain 98.6\% of the variance. The first component (36.8\%) is driven by period and color and separates long-period red variables (SR, L, M) from short-period stars, the second (23.3\%) by amplitude in both bands, and the third (18.8\%) by mean magnitude.
+
+Table~\ref{tab:baseline} shows the first baselines from \texttt{mlp.py}, trained for 100 epochs with an unweighted loss. Neither the unfolded curve nor three catalog numbers (amplitude, mean magnitude, log period) is enough: accuracy stays between 0.44 and 0.59 and macro-F1 below 0.22, because the models mostly predict the common classes. Folding the curves, adding the period and weighting the classes (the final setup) raises macro-F1 to about 0.85 to 0.91, so these design choices matter far more than the choice between MLP and CNN.
+
+\subsection{Same-band and cross-band performance (RQ1)}\label{sec:clean}
+Table~\ref{tab:main} gives the clean test results. Inside a band the three models are close: V$\to$V macro-F1 is 0.893 to 0.908 and G$\to$G 0.848 to 0.860, and every gap between models is within about one standard deviation over seeds. The CNN has the highest accuracy (0.941 on V$\to$V) but not a higher macro-F1, so on clean folded curves the convolutional architecture brings no clear gain over the MLP. The near-tie is specific to this run: in the second run the MLP led V$\to$V (0.929\,$\pm$\,0.011 against 0.908 for the CNN and 0.896 for CNN+FGSM) and G$\to$V (0.843 against 0.801 and 0.803), so five-seed standard deviations understate run-to-run variation, and on clean data we conclude only that the CNN did not beat the MLP. Folding already lines up every cycle, which is much of the work a convolution would otherwise have to do.
+
+Models do transfer between bands. Compared with their own band, V-trained models lose 0.074 (MLP), 0.082 (CNN) and 0.040 (CNN+FGSM) macro-F1 on g, and g-trained CNNs lose about 0.04 on V, while the g-trained MLP loses nothing (0.860 to 0.863). Measured against a model trained in the target band, the cost of training in the wrong band is small for g targets (V$\to$G versus G$\to$G: at most 0.026) and larger for V targets (G$\to$V versus V$\to$V: 0.045 for the MLP, 0.097 for the CNN, 0.079 for CNN+FGSM). Accuracy drops much less than macro-F1 (for example 0.941 to 0.928 for the CNN from V$\to$V to V$\to$G), which means the cross-band errors are concentrated in a few small classes rather than spread over the common ones. CNN+FGSM transfers best from V to g (0.853), although its lead over the MLP (0.834) is within one standard deviation and did not repeat in the second run; one possible reason is that training on perturbed curves makes it less sensitive to small shape differences between the bands.
+
+\subsection{Where the cross-band errors come from}
+\label{sec:class}
+Table~\ref{tab:recall} gives the recall of every class for V-trained models tested on g. Most classes stay above 0.9 for at least one model, but irregular L stars collapse: every model recalls all 5 L test stars in V but only 1 in 5 (0.20) in g, and all three models call them SR. The likely cause is in the catalogs rather than in the light curves. In the V catalog none of our 31 training L stars has a period, so a V-trained model learns that ``no period'' means L. In the g catalog 24 of the same 31 stars do have a period, so in g they are folded on that period, get the has-period flag, and look like semi-regular stars. This is the same L/SR boundary behind 426 of the 998 stars the two catalogs label differently. The other persistent confusion is among the three eclipsing-binary classes (EA, EB, EW), which differ only in the shape of the light curve between eclipses; EB recall falls to 0.60 for CNN+FGSM. With only 3 to 6 test stars in DCEP, DSCT, HADS and L, single misclassifications move these recalls by 0.2 or more, so they should be read with care.
+
+\subsection{Robustness to adversarial perturbations (RQ2)}
+Figure~\ref{fig:robust}a shows macro-F1 under FGSM attacks of growing size. This is our clearest result. The MLP collapses fastest, the plain CNN is in between, and CNN+FGSM degrades slowly. At $\epsilon = 0.05$ mag, the size used in adversarial training, V$\to$V macro-F1 is 0.70 for CNN+FGSM, 0.48 for the CNN and 0.32 for the MLP, and the same ordering holds in all four band pairs (Table~\ref{tab:robust}). Adversarial training therefore more than doubles the macro-F1 that survives the attack, at the price of a small drop in clean macro-F1 on V$\to$V (0.893 against 0.906), which is within one standard deviation. Even at $\epsilon = 0.10$, twice the training size, CNN+FGSM keeps 0.48 to 0.54 while the MLP falls to 0.06 to 0.19.
+
+\subsection{Robustness to random Gaussian noise (RQ2)}
+Random noise tells a different story (Figure~\ref{fig:robust}b, Table~\ref{tab:robust}). Up to $\sigma = 0.03$ mag no model changes noticeably. Beyond that, CNN+FGSM is better than the plain CNN in every band pair, so adversarial training also helps against random noise. Between CNN+FGSM and the MLP, however, the ranking depends on the band: CNN+FGSM is best for g-trained models, while the MLP is best for V-trained models.
+
+During our presentation we were asked why CNN+FGSM, the clear winner under attack, is not also the best model under Gaussian noise for V-trained models. We see two reasons.
+
+First, this specific scenario plays to the MLP's strengths. Gaussian noise is independent from bin to bin and has zero mean. Every first-layer unit of the MLP is a weighted sum over all 128 bins, so much of that noise averages out in each sum, and the MLP's decision rests largely on broad properties such as the amplitude and overall shape of the curve and on the two period inputs, which the noise does not touch at all. The CNN instead looks through 9-bin windows that are designed to react to local features such as sharp dips and spikes, and independent per-bin noise creates exactly that kind of local structure, which max pooling then passes on. The same property is consistent with the MLP being the weakest model under FGSM. For a weight vector $w$, random noise of size $\sigma$ changes a unit's input by about $\sigma\lVert w\rVert_2$, while an FGSM step of the same size changes it by $\epsilon\lVert w\rVert_1$, which for weights spread over many inputs is much larger \citep{goodfellow2015,fawzi2016}. Dense weights spread over all bins are therefore a strength against random noise and a weakness against a worst-case attack, which is the pattern we see.
+
+Second, the MLP's advantage is not conclusive. At $\sigma = 0.10$ mag the MLP leads CNN+FGSM by 0.035 on V$\to$V (0.839\,$\pm$\,0.042 against 0.804\,$\pm$\,0.028) and by 0.032 on V$\to$G (0.763\,$\pm$\,0.033 against 0.731\,$\pm$\,0.047); both gaps are within one standard deviation over seeds. In the second run the gaps were 0.050 and 0.058, about one standard deviation of CNN+FGSM (0.052 and 0.056) but about two of the MLP (0.023 and 0.025), so the direction repeated while its size stayed uncertain; G$\to$V at $\sigma=0.10$ was a tie in that run (0.771 against 0.770). For g-trained models the order reverses and CNN+FGSM leads at both noise levels. With five seeds and opposite rankings in different band pairs, the data do not show that one of the two models is more robust to random noise in general; only at the most extreme level, $\sigma = 0.20$ mag (about half of a typical star's amplitude), does the MLP's lead on V-trained models grow beyond one standard deviation.
+
+%======================================================================
+\section{Conclusion and Future Work}
+We trained an MLP, a 1D CNN and an adversarially trained CNN on phase-folded ASAS-SN light curves in the V and g bands and tested every model on both bands, on clean, noisy and adversarially perturbed curves. Our main findings are:
+\begin{itemize}
+\item Variable star classifiers transfer between the V and g bands with a moderate loss: at most 0.10 macro-F1, and often much less. Accuracy falls only slightly because the errors concentrate in a few small classes.
+\item On clean folded curves the MLP is as good as the CNN. Folding, the period inputs and class weighting matter much more than the architecture (macro-F1 rises from below 0.22 to about 0.85 to 0.91).
+\item The largest cross-band error traces to the catalogs rather than the photometry: irregular stars have a period in the g catalog but not in V, so they are folded like semi-regulars.
+\item FGSM adversarial training more than doubles the macro-F1 that survives an FGSM attack (0.70 against 0.32 for the MLP at $\epsilon=0.05$) and also improves on the plain CNN under Gaussian noise; against random noise the MLP and CNN+FGSM are not clearly separated (the ranking flips with the training band, and at $\sigma=0.10$ the V-trained gaps are within one standard deviation).
+\end{itemize}
+\textbf{Limitations and future work.} The rare classes have only 3 to 6 test stars, and we used one split with five seeds; running on the full matched set of 17,075 stars instead of a 30\% sample, with repeated splits, would make the per-class numbers far more reliable. We relied on catalog periods; computing our own periods from the light curves with a Lomb-Scargle periodogram \citep{lomb1976,scargle1982} would remove the catalog dependence that causes the L/SR error. The 998 stars with conflicting labels could be studied to see which catalog is right. FGSM is the weakest standard attack, so stronger attacks such as PGD \citep{madry2018} and training with Gaussian noise and adversarial examples together are natural next steps. Finally, the same train-on-one-band, test-on-the-other protocol can be applied to ZTF and LSST, and to the Citizen ASAS-SN volunteer labels if they become available.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

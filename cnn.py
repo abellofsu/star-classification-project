@@ -13,7 +13,7 @@ Folding follows recent 1D-CNN work on ASAS-SN g-band curves (arXiv:2508.11964); 
 added because some classes look alike once folded (arXiv:2512.13395).
 
 Run:   python cnn.py
-Time:  about 5 minutes on one GPU, about 20 minutes on a laptop CPU (progress and ETA are printed).
+Time:  about 4 to 6 minutes on one GPU, roughly two hours on a laptop CPU (progress and ETA are printed).
 Needs: torch, numpy, pandas, scikit-learn, matplotlib, plus data/ from sample_asassn.py and
        data/{train,val,test}.csv from data-split.py.
 Writes results/*.csv, pictures/cnn_*.png, and models/cnn_*.pt.
@@ -371,7 +371,7 @@ def plot_results(runs, confusions, classes):
 def main():
     for folder in (RESULTS, PICTURES, MODELS):
         folder.mkdir(exist_ok=True)
-    log(f"Device: {DEVICE}. Estimated time: ~5 min on a GPU, ~20 min on a CPU.")
+    log(f"Device: {DEVICE}. Estimated time: ~5 min on a GPU, ~2 h on a CPU.")
 
     # Classes that have stars in validation and test (data-split.py puts types with <7 stars in train only).
     classes = sorted(set(pd.read_csv(DATA / "val.csv").v_class) & set(pd.read_csv(DATA / "test.csv").v_class))
