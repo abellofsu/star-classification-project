@@ -444,3 +444,4 @@ FodyWeavers.xsd
 __pycache__/
 *.py[cod]
 .venv/
+clutter/

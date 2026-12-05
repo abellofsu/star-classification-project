@@ -1,0 +1,9 @@
+model,train,test,accuracy,macro_f1
+light-curve MLP,g,g,0.454,0.156
+light-curve MLP,g,v,0.437,0.145
+light-curve MLP,v,g,0.471,0.194
+light-curve MLP,v,v,0.449,0.172
+catalog MLP,g,g,0.526,0.183
+catalog MLP,g,v,0.529,0.156
+catalog MLP,v,g,0.588,0.193
+catalog MLP,v,v,0.576,0.213

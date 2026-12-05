@@ -1,0 +1,8 @@
+# Python 3.10 or newer. Verified with these versions (Python 3.11 on macOS for the data steps)
+# and with PyTorch 2.14.1 (CUDA 13.0), pandas 3.0.6, NumPy 2.5.4, scikit-learn 1.9.1 on an
+# NVIDIA RTX 4500 Ada GPU (full pipeline). Any recent version of each library should also work.
+torch==2.15.0
+numpy==2.4.6
+pandas==3.1.1
+scikit-learn==1.9.1
+matplotlib==3.11.2
