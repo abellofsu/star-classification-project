@@ -5,7 +5,7 @@ FSU CIS 4930 Data Mining, Fall 2026. Mohammad Jeneidi, Daniel Smith, Aiden Bello
 Does a variable-star classifier trained on ASAS-SN **V-band** light curves still work on **g-band**
 light curves of the same stars (and the reverse)? And how robust is it to random Gaussian noise and
 to FGSM adversarial perturbations? We compare an MLP, a 1D CNN, and the same CNN with FGSM
-adversarial training. The full write-up is `report/report.pdf`.
+adversarial training. The full write-up is `project.pdf` (LaTeX source in `project.zip`).
 
 ## Quick start (one trigger)
 

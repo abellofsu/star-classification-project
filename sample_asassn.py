@@ -1,3 +1,16 @@
+"""
+Step 0 (optional): build the data/ folder from the raw ASAS-SN downloads.
+
+1. Read the V-band catalog and the g-band catalog.
+2. Pair each V star with the same star in the g catalog (by ASASSN name or Gaia ID).
+3. Find the light-curve files of every paired star in both download folders.
+4. Keep a 30% sample of the stars that have files in BOTH bands, stratified by V class
+   so the class distribution stays the same.
+5. Copy those files into data/vband and data/gband and write manifest.csv, the matching
+   catalog rows and class_distribution.csv.
+
+run_all.py only calls this when data/ is missing, since the sample ships with the project.
+"""
 from pathlib import Path
 from collections import defaultdict
 import re
@@ -5,35 +18,41 @@ import shutil
 
 import pandas as pd
 
-PERCENT = 0.30
-SEED = 42
+PERCENT = 0.30   # fraction of the paired stars to keep
+SEED = 42        # fixed seed so the same sample is drawn every time
 
+# Raw downloads, expected next to this script
 V_CSV = 'asassn_catalog_full.csv'
 G_CSV = 'asassn_variables_x.csv'
 V_FOLDER = 'asassnvarlc_vband_complete'
 G_FOLDER = 'g_band_lcs'
 
+# Patterns for star names like J123456.78+123456.7 and for Gaia source IDs
 STAR_RE = re.compile(r'J\d{6}(?:\.\d+)?[+-]\d{6}(?:\.\d+)?', re.I)
 GAIA_RE = re.compile(r'\d{12,20}')
 EXTENSIONS = ('.dat', '.csv', '.txt', '.tsv', '.lc', '.ascii', '.fits', '.parquet', '.gz')
 
 
 def name_id(value):
+    """ASASSN-style star name found in the text, cleaned up ('' if none)."""
     match = STAR_RE.search(str(value))
     return re.sub(r'[^A-Z0-9+-]', '', match.group().upper()) if match else ''
 
 
 def gaia_id(value):
+    """Gaia source ID (12 to 20 digits) found in the text ('' if none)."""
     match = GAIA_RE.search(str(value))
     return match.group() if match else ''
 
 
 def simple_id(value):
+    """Any other ID, upper-cased with punctuation removed ('' for empty or NaN)."""
     value = str(value).strip().upper()
     return re.sub(r'[^A-Z0-9-]', '', value) if value and value not in ('NAN', 'NONE') else ''
 
 
 def read_catalog(path, band):
+    """Load the ID and class columns of one catalog and add star, gaia and type columns."""
     available = pd.read_csv(path, nrows=0).columns.tolist()
     wanted = {'id', 'asassn_name', 'source_id', 'variable_type', 'ml_classification',
               'gdr2_id', 'edr3_source_id'}
@@ -55,6 +74,7 @@ def read_catalog(path, band):
 
 
 def unique_lookup(values):
+    """Map each ID to its row number; an ID that appears twice maps to -1 (ambiguous)."""
     result = {}
     for i, value in enumerate(values):
         if not value:
@@ -67,6 +87,11 @@ def unique_lookup(values):
 
 
 def pair_catalogs(v, g):
+    """Pair every labeled V star with exactly one g star, by name or Gaia ID.
+
+    A star is skipped when the match is ambiguous or that g star was already used.
+    Also counts how many pairs have different class labels in the two catalogs.
+    """
     by_name = unique_lookup(g['star'])
     by_gaia = unique_lookup(g['gaia'])
     pairs = []
@@ -94,12 +119,14 @@ def pair_catalogs(v, g):
 
 
 def identifiers(row):
+    """All IDs a catalog row could appear under in a light-curve filename."""
     result = [row['star'], row['gaia']]
     result += [simple_id(row[c]) for c in ('id', 'source_id', 'gdr2_id')]
     return {x for x in result if x}
 
 
 def file_identifiers(path, folder):
+    """IDs found in a light-curve file's path (extensions and 'light_curve_' prefix removed)."""
     relative = path.relative_to(folder)
     found = set()
     star = name_id(relative.as_posix())
@@ -121,6 +148,7 @@ def file_identifiers(path, folder):
 
 
 def find_files(folder, needed):
+    """Walk a download folder once and index its light-curve files by the IDs we need."""
     if not folder.is_dir():
         raise FileNotFoundError(f'Missing folder: {folder}')
     result = defaultdict(list)
@@ -140,6 +168,7 @@ def find_files(folder, needed):
 
 
 def get_paths(row, index):
+    """Light-curve files for one catalog row, without duplicates."""
     paths = {}
     for key in identifiers(row):
         for file in index.get(key, []):
@@ -148,6 +177,7 @@ def get_paths(row, index):
 
 
 def copy_catalog_rows(original, output, rows):
+    """Copy only the chosen rows of a large catalog CSV, reading it in chunks to save memory."""
     first = True
     for chunk in pd.read_csv(original, chunksize=50000, dtype=str):
         subset = chunk.loc[chunk.index.isin(rows)]
@@ -164,6 +194,7 @@ def main():
     if out.exists() and any(out.iterdir()):
         raise FileExistsError('data/ already contains files. Rename or clear it first.')
 
+    # 1-2. Load both catalogs and pair the same star across them
     v = read_catalog(root / V_CSV, 'v')
     g = read_catalog(root / G_CSV, 'g')
     print(f'V catalog: {len(v):,} stars; g catalog: {len(g):,} stars', flush=True)
@@ -171,6 +202,7 @@ def main():
     if pairs.empty:
         raise RuntimeError('No catalog matches by ASASSN name or Gaia EDR3 ID')
 
+    # 3. Index the light-curve files of the paired stars in both folders
     v_rows = v.iloc[pairs.v_row]
     g_rows = g.iloc[pairs.g_row]
     v_needed = set().union(*(identifiers(row) for _, row in v_rows.iterrows()))
@@ -178,6 +210,7 @@ def main():
     v_index = find_files(root / V_FOLDER, v_needed)
     g_index = find_files(root / G_FOLDER, g_needed)
 
+    # Keep only stars that have light curves in BOTH bands
     matched = []
     v_only = g_only = 0
     for p in pairs.itertuples(index=False):
@@ -194,11 +227,13 @@ def main():
 
     table = pd.DataFrame(matched, columns=['v_row', 'g_row', 'star', 'variable_type',
                                            'g_type', 'v_files', 'g_files'])
+    # 4. Stratified sample: PERCENT of each V class (at least 1 star per class)
     sample = pd.concat([
         part.sample(n=max(1, round(len(part) * PERCENT)), random_state=SEED)
         for _, part in table.groupby('variable_type')
     ]).sort_values('v_row')
 
+    # 5. Copy the files, keeping each folder's sub-structure, and record them in the manifest
     (out / 'vband').mkdir(parents=True)
     (out / 'gband').mkdir(parents=True)
     manifest = []
@@ -219,6 +254,7 @@ def main():
         if n % 2000 == 0:
             print(f'Copied {n:,} / {len(sample):,}', flush=True)
 
+    # Save the manifest, the matching catalog rows, and matched vs selected class counts
     pd.DataFrame(manifest, columns=['star', 'v_class', 'g_class', 'vband_files', 'gband_files']).to_csv(
         out / 'manifest.csv', index=False)
     copy_catalog_rows(root / V_CSV, out / 'vband_catalog.csv', set(sample.v_row))
